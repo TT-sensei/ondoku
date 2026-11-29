@@ -1,0 +1,1106 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>音読スナップ めくり試作（ページカール）</title>
+<style>
+  :root{
+    --navy:#172b4d; --navy2:#21395f; --ink:#f2f5fa; --line:#ffffff22;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ margin:0; padding:0; width:100%; height:100%; overflow:hidden;
+    font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif;
+    background:var(--navy); color:var(--ink); user-select:none; -webkit-user-select:none; }
+  body{ display:flex; flex-direction:column; }
+  header{ display:flex; align-items:center; gap:10px; padding:10px 14px; border-bottom:1px solid var(--line); }
+  header .back{ width:42px; height:42px; border-radius:50%; border:1px solid var(--line);
+    background:#ffffff12; color:#fff; display:grid; place-items:center; font-size:1rem; }
+  header .title{ font-weight:900; flex:1; font-size:1rem; }
+  header .meta{ font-size:.78rem; color:#ffffffb8; }
+  .proto-note{ font-size:.72rem; color:#ffd98a; border:1px solid #ffd98a55; border-radius:99px; padding:3px 10px; }
+  #canvasStage{ flex:1; position:relative; overflow:hidden; min-height:0; touch-action:none; }
+  #bookCanvas{ display:block; width:100%; height:100%; cursor:default; transform-origin:center center; }
+  #bookCanvas.cursor-grab{ cursor:grab; }
+  #bookCanvas.cursor-grabbing{ cursor:grabbing; }
+  .pill{ position:absolute; top:12px; left:50%; transform:translateX(-50%); padding:6px 14px;
+    border-radius:99px; background:#ffffff18; border:1px solid var(--line); font-size:.82rem; font-weight:900; z-index:3; }
+  .flip-marker{ position:absolute; bottom:12px; width:56px; height:56px; border-radius:50%;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px;
+    background:#fffdf0e8; border:3px solid #ffcf55; box-shadow:0 2px 12px #10172235; color:#172033;
+    z-index:4; font-size:1.35rem; font-weight:900; appearance:none; padding:0; font-family:inherit; touch-action:manipulation; }
+  .flip-marker small{ font-size:.58rem; line-height:1.1; font-weight:900; }
+  .flip-marker.left{ left:12px; }
+  .flip-marker.right{ right:12px; }
+  .flip-marker:disabled{ opacity:.3; filter:grayscale(1); }
+  footer{ background:var(--navy2); padding:12px 16px calc(14px + env(safe-area-inset-bottom,0px));
+    display:flex; flex-direction:column; align-items:center; gap:10px; }
+  .status{ text-align:center; color:#ffffffbd; font-size:.82rem; min-height:20px; }
+  .tools{ display:flex; gap:8px; justify-content:center; flex-wrap:wrap; align-items:center; }
+  .tools button{ min-height:44px; color:#fff; background:#ffffff10; border:1px solid var(--line);
+    border-radius:12px; padding:0 14px; font-weight:800; font-size:.9rem; }
+  .tools button[aria-pressed="true"]{ background:#ffffff28; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="back" aria-hidden="true">←</div>
+    <div class="title">音読（めくり試作）</div>
+    <div class="proto-note">試作：めくりの感じを見るデモ</div>
+    <div class="meta">準備OK</div>
+  </header>
+
+  <main id="canvasStage">
+    <canvas id="bookCanvas" aria-label="ページカール試作"></canvas>
+    <div class="pill" id="pill">1 / 5</div>
+    <button type="button" class="flip-marker left" id="flipPrevMarker" aria-label="前のページへ">←<small>戻る</small></button>
+    <button type="button" class="flip-marker right" id="flipNextMarker" aria-label="次のページへ">→<small>次へ</small></button>
+  </main>
+
+  <footer>
+    <div class="status" id="status">ページの角や端をつまんで、めくってみてください。</div>
+    <div class="tools">
+      <button id="zoomOut" type="button">－</button>
+      <button id="zoomReset" type="button">100%</button>
+      <button id="zoomIn" type="button">＋</button>
+      <button id="soundToggleBtn" type="button" aria-pressed="true">紙の音 ON</button>
+    </div>
+  </footer>
+
+<script>
+"use strict";
+/* ================================================================
+   デモ用サンプルページ（Canvas生成・外部素材なし）
+   ================================================================ */
+const DemoPages = (() => {
+  const W = 900, H = 1200;
+  function makePage(title, lines, illo) {
+    const c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    const ctx = c.getContext("2d");
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, "#fffef9"); bg.addColorStop(1, "#faf5ea");
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#2f3a4a";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = "700 58px 'Hiragino Sans','Yu Gothic',sans-serif";
+    ctx.fillText(title, W / 2, 128);
+    ctx.strokeStyle = "rgba(90,110,140,.35)"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(W/2 - 130, 178); ctx.lineTo(W/2 + 130, 178); ctx.stroke();
+    illo(ctx);
+    ctx.fillStyle = "#26303e";
+    ctx.font = "500 47px 'Hiragino Sans','Yu Gothic',sans-serif";
+    lines.forEach((ln, i) => ctx.fillText(ln, W / 2, 770 + i * 96));
+    return c;
+  }
+  function illoSun(ctx) {
+    ctx.fillStyle = "#bfe3ff"; ctx.fillRect(110, 230, 680, 400);
+    ctx.fillStyle = "#ffb340";
+    ctx.beginPath(); ctx.arc(450, 400, 92, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#ffb340"; ctx.lineWidth = 10; ctx.lineCap = "round";
+    for (let i = 0; i < 8; i++) {
+      const a = i * Math.PI / 4;
+      ctx.beginPath();
+      ctx.moveTo(450 + Math.cos(a) * 118, 400 + Math.sin(a) * 118);
+      ctx.lineTo(450 + Math.cos(a) * 152, 400 + Math.sin(a) * 152);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#7ec850";
+    ctx.beginPath(); ctx.moveTo(110, 630);
+    ctx.quadraticCurveTo(320, 520, 520, 630);
+    ctx.quadraticCurveTo(660, 556, 790, 630);
+    ctx.closePath(); ctx.fill();
+  }
+  function illoWind(ctx) {
+    ctx.fillStyle = "#dff3e4"; ctx.fillRect(110, 230, 680, 400);
+    ctx.strokeStyle = "#57a773"; ctx.lineWidth = 13; ctx.lineCap = "round";
+    [[300, 360, 210], [380, 450, 300], [300, 540, 200]].forEach(([x, y, len]) => {
+      ctx.beginPath(); ctx.moveTo(x - len / 2, y);
+      ctx.quadraticCurveTo(x, y - 56, x + len / 2, y);
+      ctx.stroke();
+    });
+    ctx.fillStyle = "#8fd07a";
+    [[250, 300], [620, 330], [540, 560], [330, 590]].forEach(([x, y]) => {
+      ctx.beginPath(); ctx.ellipse(x, y, 30, 15, 0.6, 0, Math.PI * 2); ctx.fill();
+    });
+  }
+  function illoRain(ctx) {
+    ctx.fillStyle = "#cfd9e6"; ctx.fillRect(110, 230, 680, 400);
+    ctx.strokeStyle = "#5b84b8"; ctx.lineWidth = 7; ctx.lineCap = "round";
+    for (let i = 0; i < 26; i++) {
+      const x = 150 + Math.random() * 600, y = 260 + Math.random() * 240;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 14, y + 44); ctx.stroke();
+    }
+    ctx.fillStyle = "#8fb6dd";
+    ctx.beginPath(); ctx.ellipse(450, 580, 250, 34, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#e96a53"; ctx.lineWidth = 12;
+    ctx.beginPath(); ctx.moveTo(450, 268); ctx.lineTo(330, 420); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(450, 268); ctx.lineTo(570, 420); ctx.stroke();
+    ctx.fillStyle = "#e96a53";
+    ctx.beginPath(); ctx.moveTo(450, 252); ctx.lineTo(306, 424); ctx.lineTo(594, 424); ctx.closePath(); ctx.fill();
+  }
+  function illoSnow(ctx) {
+    ctx.fillStyle = "#22365e"; ctx.fillRect(110, 230, 680, 400);
+    ctx.fillStyle = "#fff3c4";
+    ctx.beginPath(); ctx.arc(640, 330, 52, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#22365e";
+    ctx.beginPath(); ctx.arc(618, 316, 48, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    for (let i = 0; i < 70; i++) {
+      ctx.beginPath(); ctx.arc(140 + Math.random() * 620, 250 + Math.random() * 330, 3.4, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.beginPath(); ctx.moveTo(110, 630);
+    ctx.quadraticCurveTo(450, 540, 790, 630); ctx.lineTo(790, 630); ctx.lineTo(110, 630); ctx.closePath(); ctx.fill();
+  }
+  function illoSea(ctx) {
+    ctx.fillStyle = "#aee2ff"; ctx.fillRect(110, 230, 680, 400);
+    ctx.strokeStyle = "#2f7fc4"; ctx.lineWidth = 13; ctx.lineCap = "round";
+    for (let r = 0; r < 3; r++) {
+      for (let i = 0; i < 3; i++) {
+        const x = 210 + i * 240, y = 360 + r * 92;
+        ctx.beginPath(); ctx.arc(x, y, 62, Math.PI * 1.08, Math.PI * 1.92); ctx.stroke();
+      }
+    }
+    ctx.fillStyle = "#ffd9a0";
+    ctx.beginPath(); ctx.ellipse(450, 592, 66, 44, 0.4, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#e0a75e"; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(404, 566); ctx.quadraticCurveTo(450, 592, 496, 620); ctx.stroke();
+  }
+  function getPages() {
+    return [
+      { id: "demo-1", title: "あさの ひかり", source: makePage("あさの ひかり", ["たいようが のぼる。", "とりが うたう。", "あかるい あさが はじまる。"], illoSun) },
+      { id: "demo-2", title: "かぜの うた", source: makePage("かぜの うた", ["かぜが ふく。", "はっぱが ゆれる。", "かぜの うたが きこえる。"], illoWind) },
+      { id: "demo-3", title: "あめの ひ", source: makePage("あめの ひ", ["あめが ふる。", "みずたまりに なみが たつ。", "かさの したは あたたかい。"], illoRain) },
+      { id: "demo-4", title: "ゆきの よる", source: makePage("ゆきの よる", ["ゆきが ふる。", "まちは しずか。", "ほしが ひかる。"], illoSnow) },
+      { id: "demo-5", title: "うみの ひ", source: makePage("うみの ひ", ["なみが よせる。", "かいがらを ひろう。", "うみは ひろい。"], illoSea) }
+    ];
+  }
+  return { getPages };
+})();
+
+/* ================================================================
+   紙めくり音シンセサイザー（Web Audio・外部ファイルなし）
+   ================================================================ */
+const PaperAudio = (() => {
+  let ctx = null;
+  let enabled = true;
+  function ensureCtx() {
+    if (!ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) ctx = new AC();
+    }
+    if (ctx && ctx.state === "suspended") ctx.resume().catch(() => {});
+  }
+  function playFlip(volumeScale = 1.0) {
+    if (!enabled) return;
+    try {
+      ensureCtx(); if (!ctx) return;
+      const now = ctx.currentTime;
+      const dur = 0.27;
+      const len = Math.floor(ctx.sampleRate * dur);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let prev = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        const env = Math.pow(Math.sin(t * Math.PI), 0.75) * (1 - t * 0.45);
+        const white = Math.random() * 2 - 1;
+        const pink = prev * 0.42 + white * 0.58;
+        prev = pink;
+        data[i] = pink * env;
+      }
+      const src = ctx.createBufferSource(); src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(880, now);
+      bp.frequency.exponentialRampToValueAtTime(2450, now + dur * 0.42);
+      bp.frequency.exponentialRampToValueAtTime(640, now + dur);
+      bp.Q.value = 0.95;
+      const gain = ctx.createGain();
+      const peak = 0.16 * volumeScale;
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(peak, now + 0.045);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      src.connect(bp); bp.connect(gain); gain.connect(ctx.destination);
+      src.start(now);
+      const osc = ctx.createOscillator();
+      const settleGain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(145, now + dur * 0.68);
+      osc.frequency.exponentialRampToValueAtTime(58, now + dur * 0.96);
+      settleGain.gain.setValueAtTime(0.0001, now + dur * 0.68);
+      settleGain.gain.linearRampToValueAtTime(0.022 * volumeScale, now + dur * 0.72);
+      settleGain.gain.exponentialRampToValueAtTime(0.0001, now + dur * 0.98);
+      osc.connect(settleGain); settleGain.connect(ctx.destination);
+      osc.start(now + dur * 0.68); osc.stop(now + dur);
+    } catch (_) {}
+  }
+  function playLift() {
+    if (!enabled) return;
+    try {
+      ensureCtx(); if (!ctx) return;
+      const now = ctx.currentTime;
+      const dur = 0.09;
+      const len = Math.floor(ctx.sampleRate * dur);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        data[i] = (Math.random() * 2 - 1) * Math.sin(t * Math.PI);
+      }
+      const src = ctx.createBufferSource(); src.buffer = buf;
+      const hp = ctx.createBiquadFilter();
+      hp.type = "bandpass"; hp.frequency.setValueAtTime(2100, now); hp.Q.value = 1.4;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      src.connect(hp); hp.connect(gain); gain.connect(ctx.destination);
+      src.start(now);
+    } catch (_) {}
+  }
+  return { playFlip, playLift, isEnabled: () => enabled,
+    toggle() { enabled = !enabled; return enabled; } };
+})();
+
+/* ================================================================
+   幾何学ユーティリティ（背表紙拘束・半平面クリッピング・鏡映）
+   ================================================================ */
+const Geom = (() => {
+  function clampToCircle(pt, cx, cy, radius) {
+    const dx = pt.x - cx, dy = pt.y - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > radius && dist > 1e-6) {
+      const s = radius / dist;
+      return { x: cx + dx * s, y: cy + dy * s };
+    }
+    return { x: pt.x, y: pt.y };
+  }
+  function constrainPointerToSpine(rawP, corner, W, H, side) {
+    const diag = Math.hypot(W, H);
+    const isBottom = corner.y > H * 0.5;
+    let p = { x: rawP.x, y: rawP.y };
+    if (side === "right") p.x = Math.min(p.x, W - 0.5);
+    else p.x = Math.max(p.x, -W + 0.5);
+    for (let i = 0; i < 4; i++) {
+      if (isBottom) {
+        p = clampToCircle(p, 0, H, W - 0.25);
+        p = clampToCircle(p, 0, 0, diag - 0.25);
+      } else {
+        p = clampToCircle(p, 0, 0, W - 0.25);
+        p = clampToCircle(p, 0, H, diag - 0.25);
+      }
+    }
+    return p;
+  }
+  function clipPolygonHalfPlane(poly, M, n, keepPositive) {
+    if (!poly || poly.length === 0) return [];
+    const out = [];
+    const sign = keepPositive ? 1 : -1;
+    function signedDist(pt) { return ((pt.x - M.x) * n.x + (pt.y - M.y) * n.y) * sign; }
+    let prev = poly[poly.length - 1];
+    let prevD = signedDist(prev);
+    for (let i = 0; i < poly.length; i++) {
+      const curr = poly[i];
+      const currD = signedDist(curr);
+      const currIn = currD >= -1e-6;
+      const prevIn = prevD >= -1e-6;
+      if (currIn !== prevIn) {
+        const denom = prevD - currD;
+        const t = Math.abs(denom) > 1e-8 ? prevD / denom : 0.5;
+        out.push({ x: prev.x + (curr.x - prev.x) * t, y: prev.y + (curr.y - prev.y) * t });
+      }
+      if (currIn) out.push(curr);
+      prev = curr; prevD = currD;
+    }
+    return out;
+  }
+  function reflectPoint(pt, M, n) {
+    const d = (pt.x - M.x) * n.x + (pt.y - M.y) * n.y;
+    return { x: pt.x - 2 * d * n.x, y: pt.y - 2 * d * n.y };
+  }
+  function tracePoly(ctx, poly) {
+    if (!poly || poly.length < 3) return false;
+    ctx.beginPath();
+    ctx.moveTo(poly[0].x, poly[0].y);
+    for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
+    ctx.closePath();
+    return true;
+  }
+  return { constrainPointerToSpine, clipPolygonHalfPlane, reflectPoint, tracePoly };
+})();
+
+/* ================================================================
+   アプリ状態（1枚めくりモデル：右ページ＝今のページ、左＝めくった裏）
+   ================================================================ */
+const els = {
+  stage: document.getElementById("canvasStage"),
+  canvas: document.getElementById("bookCanvas"),
+  pill: document.getElementById("pill"),
+  prevBtn: document.getElementById("flipPrevMarker"),
+  nextBtn: document.getElementById("flipNextMarker"),
+  status: document.getElementById("status"),
+  soundBtn: document.getElementById("soundToggleBtn"),
+  zoomOut: document.getElementById("zoomOut"),
+  zoomReset: document.getElementById("zoomReset"),
+  zoomIn: document.getElementById("zoomIn")
+};
+const mainCtx = els.canvas.getContext("2d");
+
+const BLANK_DEF = { type: "blank", key: "blank" };
+const app = {
+  pages: [],
+  spreadIndex: 0,
+  pageW: 300, pageH: 400,
+  stageW: 800, stageH: 600,
+  spineX: 400, spineY: 100,
+  dpr: 1,
+  zoom: 1,
+  curl: { active: false, mode: "none", side: "right", targetSpread: 0,
+    corner: { x: 0, y: 0 }, pos: { x: 0, y: 0 }, targetPos: { x: 0, y: 0 },
+    grabZone: "bottom", grabStartBook: { x: 0, y: 0 }, liftSoundPlayed: false },
+  anim: null,
+  pointer: { down: false, id: null, startX: 0, startY: 0, startTime: 0, lastX: 0, lastTime: 0, vx: 0, moved: false },
+  pageCache: new Map(),
+  paperGrainCanvas: null,
+  needsRender: true,
+  guidePlayed: false,
+  hasInteracted: false
+};
+
+function getSpreadCount() { return app.pages.length; }
+function getSpreadVisuals(index) {
+  const page = app.pages[index];
+  return {
+    left: BLANK_DEF,
+    right: page ? { type: "photo", key: "photo-" + index, photo: page } : BLANK_DEF
+  };
+}
+function getTargetSpreadForSide(side) {
+  const next = app.spreadIndex + (side === "right" ? 1 : -1);
+  if (next < 0 || next > getSpreadCount() - 1) return -1;
+  return next;
+}
+
+/* ================================================================
+   ページキャッシュレンダラー
+   ================================================================ */
+function ensurePaperGrainCanvas() {
+  if (app.paperGrainCanvas) return app.paperGrainCanvas;
+  const g = document.createElement("canvas");
+  g.width = 160; g.height = 160;
+  const gctx = g.getContext("2d");
+  const imgData = gctx.createImageData(160, 160);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const v = 236 + Math.floor((Math.random() - 0.5) * 18);
+    d[i] = v; d[i + 1] = v - 4; d[i + 2] = v - 10; d[i + 3] = 22;
+  }
+  gctx.putImageData(imgData, 0, 0);
+  app.paperGrainCanvas = g;
+  return g;
+}
+function clearPageCache() { app.pageCache.clear(); app.needsRender = true; }
+
+function getCachedPageCanvas(pageDef, isLeftVisual) {
+  if (!pageDef) return null;
+  const wPx = Math.max(64, Math.round(app.pageW * app.dpr));
+  const hPx = Math.max(64, Math.round(app.pageH * app.dpr));
+  const cacheKey = pageDef.key + "|" + (isLeftVisual ? "L" : "R") + "|" + wPx + "x" + hPx;
+  const cached = app.pageCache.get(cacheKey);
+  if (cached) return cached;
+  const off = document.createElement("canvas");
+  off.width = wPx; off.height = hPx;
+  const ctx = off.getContext("2d");
+  ctx.scale(app.dpr, app.dpr);
+  const W = app.pageW, H = app.pageH;
+  const paperBg = ctx.createLinearGradient(0, 0, W, H);
+  paperBg.addColorStop(0, "#fcf9f3");
+  paperBg.addColorStop(0.55, "#f8f3ea");
+  paperBg.addColorStop(1, "#f2ebe0");
+  ctx.fillStyle = paperBg;
+  ctx.fillRect(0, 0, W, H);
+  const pattern = ctx.createPattern(ensurePaperGrainCanvas(), "repeat");
+  if (pattern) { ctx.fillStyle = pattern; ctx.fillRect(0, 0, W, H); }
+  if (pageDef.type === "photo") drawPhotoPage(ctx, W, H, pageDef);
+  else drawBlankPage(ctx, W, H);
+  ctx.strokeStyle = "rgba(130, 110, 88, 0.14)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+  if (app.pageCache.size > 48) app.pageCache.delete(app.pageCache.keys().next().value);
+  app.pageCache.set(cacheKey, off);
+  return off;
+}
+function drawPhotoPage(ctx, W, H, pageDef) {
+  const src = pageDef.photo.source;
+  const srcW = src.width || src.naturalWidth || 1;
+  const srcH = src.height || src.naturalHeight || 1;
+  const scale = Math.max(W / srcW, H / srcH);
+  const dw = srcW * scale, dh = srcH * scale;
+  ctx.drawImage(src, (W - dw) * 0.5, (H - dh) * 0.5, dw, dh);
+}
+function drawBlankPage(ctx, W, H) {
+  const g = ctx.createLinearGradient(0, 0, W, 0);
+  g.addColorStop(0, "rgba(120, 100, 80, 0.12)");
+  g.addColorStop(1, "rgba(120, 100, 80, 0.03)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+/* ================================================================
+   コア描画エンジン
+   ================================================================ */
+function renderScene() {
+  const ctx = mainCtx;
+  const W = app.pageW, H = app.pageH;
+  ctx.save();
+  ctx.setTransform(app.dpr, 0, 0, app.dpr, 0, 0);
+  ctx.clearRect(0, 0, app.stageW, app.stageH);
+  ctx.translate(app.spineX, app.spineY);
+  const totalSpreads = getSpreadCount();
+  let effectiveSpread = app.spreadIndex;
+  let curlGeometry = null;
+  if (app.curl.active) {
+    curlGeometry = computeCurlGeometry(app.curl, W, H);
+    if (curlGeometry && curlGeometry.isVisible) {
+      const delta = app.curl.targetSpread - app.spreadIndex;
+      effectiveSpread = app.spreadIndex + delta * curlGeometry.progress;
+    }
+  }
+  const maxStack = Math.min(12, Math.max(4, totalSpreads * 2.2));
+  const leftRatio = totalSpreads > 1 ? effectiveSpread / (totalSpreads - 1) : 0;
+  const rightRatio = 1 - leftRatio;
+  const leftStackPx = 2.5 + leftRatio * maxStack;
+  const rightStackPx = 2.5 + rightRatio * maxStack;
+  drawDeskShadow(ctx, W, H, leftStackPx, rightStackPx);
+  drawPageStacks(ctx, W, H, leftStackPx, rightStackPx);
+  const curSpread = getSpreadVisuals(app.spreadIndex);
+  if (!curlGeometry || !curlGeometry.isVisible) {
+    drawStaticPage(ctx, getCachedPageCanvas(curSpread.left, true), -W, 0, W, H);
+    drawStaticPage(ctx, getCachedPageCanvas(curSpread.right, false), 0, 0, W, H);
+    drawSpineGutter(ctx, W, H);
+  } else {
+    const nextSpread = getSpreadVisuals(app.curl.targetSpread);
+    const side = app.curl.side;
+    if (side === "right") {
+      const leftStaticCanvas = getCachedPageCanvas(curSpread.left, true);
+      const rightUnderCanvas = getCachedPageCanvas(nextSpread.right, false);
+      const turnFrontCanvas = getCachedPageCanvas(curSpread.right, false);
+      const turnBackCanvas = getCachedPageCanvas(nextSpread.left, true);
+      drawStaticPage(ctx, leftStaticCanvas, -W, 0, W, H);
+      drawStaticPage(ctx, rightUnderCanvas, 0, 0, W, H);
+      if (curlGeometry.stayPoly.length >= 3) {
+        ctx.save();
+        Geom.tracePoly(ctx, curlGeometry.stayPoly);
+        ctx.clip();
+        drawStaticPage(ctx, turnFrontCanvas, 0, 0, W, H);
+        ctx.restore();
+      }
+      drawSpineGutter(ctx, W, H);
+      drawUnderRollShadow(ctx, curlGeometry, W, H);
+      drawFloatingFlapShadow(ctx, curlGeometry, W, H);
+      drawCurledBackFlap(ctx, turnBackCanvas, curlGeometry, W, H, "right");
+    } else {
+      const rightStaticCanvas = getCachedPageCanvas(curSpread.right, false);
+      const leftUnderCanvas = getCachedPageCanvas(nextSpread.left, true);
+      const turnFrontCanvas = getCachedPageCanvas(curSpread.left, true);
+      const turnBackCanvas = getCachedPageCanvas(nextSpread.right, false);
+      drawStaticPage(ctx, leftUnderCanvas, -W, 0, W, H);
+      drawStaticPage(ctx, rightStaticCanvas, 0, 0, W, H);
+      if (curlGeometry.stayPoly.length >= 3) {
+        ctx.save();
+        Geom.tracePoly(ctx, curlGeometry.stayPoly);
+        ctx.clip();
+        drawStaticPage(ctx, turnFrontCanvas, 0, 0, W, H);
+        ctx.restore();
+      }
+      drawSpineGutter(ctx, W, H);
+      drawUnderRollShadow(ctx, curlGeometry, W, H);
+      drawFloatingFlapShadow(ctx, curlGeometry, W, H);
+      drawCurledBackFlap(ctx, turnBackCanvas, curlGeometry, W, H, "left");
+    }
+  }
+  ctx.restore();
+}
+
+function computeCurlGeometry(curl, W, H) {
+  const C = curl.corner, P = curl.pos;
+  const dx = C.x - P.x, dy = C.y - P.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1.2) return { isVisible: false, progress: 0 };
+  const M = { x: (C.x + P.x) * 0.5, y: (C.y + P.y) * 0.5 };
+  const n = { x: dx / dist, y: dy / dist };
+  const pagePoly = (curl.side === "right")
+    ? [{ x: 0, y: 0 }, { x: W, y: 0 }, { x: W, y: H }, { x: 0, y: H }]
+    : [{ x: -W, y: 0 }, { x: 0, y: 0 }, { x: 0, y: H }, { x: -W, y: H }];
+  const liftedPoly = Geom.clipPolygonHalfPlane(pagePoly, M, n, true);
+  const stayPoly = Geom.clipPolygonHalfPlane(pagePoly, M, n, false);
+  if (liftedPoly.length < 3) return { isVisible: false, progress: 0 };
+  const flapPoly = liftedPoly.map((pt) => Geom.reflectPoint(pt, M, n));
+  const rawProgress = (curl.side === "right")
+    ? (W - P.x) / (2 * W)
+    : (P.x + W) / (2 * W);
+  const progress = Math.max(0, Math.min(1, rawProgress));
+  const startRamp = Math.min(1, dist / 28);
+  const endTaper = Math.min(1, (1 - progress) / 0.14);
+  const curlStrength = startRamp * endTaper;
+  return { isVisible: true, C, P, M, n, dist, progress, curlStrength, liftedPoly, stayPoly, flapPoly };
+}
+
+function drawStaticPage(ctx, pageCanvas, x, y, W, H) {
+  if (!pageCanvas) return;
+  ctx.drawImage(pageCanvas, x, y, W, H);
+}
+function drawDeskShadow(ctx, W, H, leftStack, rightStack) {
+  const padX = Math.max(8, W * 0.028);
+  const padY = Math.max(7, H * 0.02);
+  const x0 = -W - leftStack - padX;
+  const y0 = -padY;
+  const totalW = W * 2 + leftStack + rightStack + padX * 2;
+  const totalH = H + padY * 2;
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.5)";
+  ctx.shadowBlur = 30;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 14;
+  ctx.fillStyle = "#20365e";
+  roundRectPath(ctx, x0, y0, totalW, totalH, 10);
+  ctx.fill();
+  ctx.restore();
+  ctx.save();
+  roundRectPath(ctx, x0, y0, totalW, totalH, 10);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.10)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+function drawPageStacks(ctx, W, H, leftStack, rightStack) {
+  ctx.save();
+  const lGrad = ctx.createLinearGradient(-W - leftStack, 0, -W, 0);
+  lGrad.addColorStop(0, "#cfc3b1"); lGrad.addColorStop(0.5, "#e9e0d2"); lGrad.addColorStop(1, "#dfd4c3");
+  ctx.fillStyle = lGrad;
+  ctx.beginPath();
+  ctx.moveTo(-W, 0); ctx.lineTo(-W - leftStack, 2); ctx.lineTo(-W - leftStack, H - 2); ctx.lineTo(-W, H);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "rgba(110, 92, 74, 0.26)"; ctx.lineWidth = 0.7;
+  for (let sx = 2; sx < leftStack; sx += 2.1) {
+    const inset = (sx / leftStack) * 1.8;
+    ctx.beginPath(); ctx.moveTo(-W - sx, inset); ctx.lineTo(-W - sx, H - inset); ctx.stroke();
+  }
+  ctx.restore();
+  ctx.save();
+  const rGrad = ctx.createLinearGradient(W, 0, W + rightStack, 0);
+  rGrad.addColorStop(0, "#dfd4c3"); rGrad.addColorStop(0.5, "#e9e0d2"); rGrad.addColorStop(1, "#c8bba8");
+  ctx.fillStyle = rGrad;
+  ctx.beginPath();
+  ctx.moveTo(W, 0); ctx.lineTo(W + rightStack, 2); ctx.lineTo(W + rightStack, H - 2); ctx.lineTo(W, H);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "rgba(110, 92, 74, 0.26)"; ctx.lineWidth = 0.7;
+  for (let sx = 2; sx < rightStack; sx += 2.1) {
+    const inset = (sx / rightStack) * 1.8;
+    ctx.beginPath(); ctx.moveTo(W + sx, inset); ctx.lineTo(W + sx, H - inset); ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawSpineGutter(ctx, W, H) {
+  const gw = Math.max(24, W * 0.14);
+  const lg = ctx.createLinearGradient(-gw, 0, 0, 0);
+  lg.addColorStop(0, "rgba(28, 18, 10, 0)");
+  lg.addColorStop(0.62, "rgba(28, 18, 10, 0.06)");
+  lg.addColorStop(0.88, "rgba(28, 18, 10, 0.19)");
+  lg.addColorStop(1, "rgba(20, 12, 6, 0.34)");
+  ctx.fillStyle = lg; ctx.fillRect(-gw, 0, gw, H);
+  const rg = ctx.createLinearGradient(0, 0, gw, 0);
+  rg.addColorStop(0, "rgba(20, 12, 6, 0.32)");
+  rg.addColorStop(0.14, "rgba(28, 18, 10, 0.15)");
+  rg.addColorStop(0.45, "rgba(28, 18, 10, 0.04)");
+  rg.addColorStop(1, "rgba(28, 18, 10, 0)");
+  ctx.fillStyle = rg; ctx.fillRect(0, 0, gw, H);
+  ctx.fillStyle = "rgba(255, 250, 240, 0.14)";
+  ctx.fillRect(-1.2, 0, 0.9, H);
+}
+function drawUnderRollShadow(ctx, g, W, H) {
+  if (g.liftedPoly.length < 3 || g.curlStrength <= 0.01) return;
+  const shadowWidth = Math.max(14, Math.min(W * 0.38, g.dist * 0.36));
+  const x0 = g.M.x, y0 = g.M.y;
+  const x1 = g.M.x + g.n.x * shadowWidth, y1 = g.M.y + g.n.y * shadowWidth;
+  const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+  const aMax = 0.42 * g.curlStrength;
+  grad.addColorStop(0, "rgba(18, 12, 8, " + aMax.toFixed(3) + ")");
+  grad.addColorStop(0.28, "rgba(22, 15, 10, " + (aMax * 0.48).toFixed(3) + ")");
+  grad.addColorStop(0.68, "rgba(22, 15, 10, " + (aMax * 0.12).toFixed(3) + ")");
+  grad.addColorStop(1, "rgba(22, 15, 10, 0)");
+  ctx.save();
+  Geom.tracePoly(ctx, g.liftedPoly);
+  ctx.clip();
+  ctx.fillStyle = grad;
+  ctx.fillRect(-W - 20, -20, W * 2 + 40, H + 40);
+  ctx.restore();
+}
+function drawFloatingFlapShadow(ctx, g, W, H) {
+  if (g.flapPoly.length < 3 || g.curlStrength <= 0.01) return;
+  const elevation = Math.sin(g.progress * Math.PI);
+  const blur = Math.max(8, Math.min(40, 10 + elevation * 28));
+  const offsetDist = 4 + elevation * 14;
+  const alpha = (0.18 + elevation * 0.22) * g.curlStrength;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-W - 18, -18, W * 2 + 36, H + 36);
+  ctx.clip();
+  ctx.shadowColor = "rgba(16, 10, 6, " + alpha.toFixed(3) + ")";
+  ctx.shadowBlur = blur;
+  ctx.shadowOffsetX = -g.n.x * offsetDist * 0.7;
+  ctx.shadowOffsetY = 3 + elevation * 8;
+  ctx.fillStyle = "rgba(20, 14, 10, 0.9)";
+  Geom.tracePoly(ctx, g.flapPoly);
+  ctx.fill();
+  ctx.restore();
+}
+function drawCurledBackFlap(ctx, backCanvas, g, W, H, side) {
+  if (g.flapPoly.length < 3) return;
+  ctx.save();
+  Geom.tracePoly(ctx, g.flapPoly);
+  ctx.clip();
+  ctx.save();
+  const M = g.M, n = g.n;
+  const a = 1 - 2 * n.x * n.x;
+  const b = -2 * n.x * n.y;
+  const c = -2 * n.x * n.y;
+  const d = 1 - 2 * n.y * n.y;
+  ctx.translate(M.x, M.y);
+  ctx.transform(a, b, c, d, 0, 0);
+  ctx.translate(-M.x, -M.y);
+  if (side === "right") { ctx.translate(W, 0); ctx.scale(-1, 1); }
+  else { ctx.scale(-1, 1); }
+  if (backCanvas) ctx.drawImage(backCanvas, 0, 0, W, H);
+  ctx.restore();
+  if (g.curlStrength > 0.01) {
+    const rollWidth = Math.max(20, Math.min(W * 0.42, g.dist * 0.44));
+    const x0 = M.x, y0 = M.y;
+    const x1 = M.x - n.x * rollWidth, y1 = M.y - n.y * rollWidth;
+    const shadeGrad = ctx.createLinearGradient(x0, y0, x1, y1);
+    const s = g.curlStrength;
+    shadeGrad.addColorStop(0.00, "rgba(28, 20, 12, " + (0.28 * s).toFixed(3) + ")");
+    shadeGrad.addColorStop(0.05, "rgba(255, 250, 240, " + (0.20 * s).toFixed(3) + ")");
+    shadeGrad.addColorStop(0.14, "rgba(255, 252, 246, " + (0.44 * s).toFixed(3) + ")");
+    shadeGrad.addColorStop(0.28, "rgba(255, 250, 242, " + (0.14 * s).toFixed(3) + ")");
+    shadeGrad.addColorStop(0.54, "rgba(38, 28, 18, " + (0.09 * s).toFixed(3) + ")");
+    shadeGrad.addColorStop(0.84, "rgba(38, 28, 18, " + (0.025 * s).toFixed(3) + ")");
+    shadeGrad.addColorStop(1.00, "rgba(38, 28, 18, 0)");
+    ctx.fillStyle = shadeGrad;
+    ctx.fillRect(-W - 40, -40, W * 2 + 80, H + 80);
+    ctx.strokeStyle = "rgba(95, 78, 60, " + (0.22 * s).toFixed(3) + ")";
+    ctx.lineWidth = 0.9;
+    Geom.tracePoly(ctx, g.flapPoly);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function roundRectPath(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+/* ================================================================
+   アニメーション＆自動めくり
+   ================================================================ */
+function startAnimationLoop() {
+  let lastTime = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    if (app.anim) {
+      const a = app.anim;
+      const elapsed = now - a.startTime;
+      const rawT = Math.min(1, elapsed / a.duration);
+      const t = a.easing(rawT);
+      const rawPt = a.samplePos(t);
+      app.curl.pos = Geom.constrainPointerToSpine(rawPt, app.curl.corner, app.pageW, app.pageH, app.curl.side);
+      app.needsRender = true;
+      if (rawT >= 1) {
+        const onDone = a.onComplete;
+        app.anim = null;
+        if (onDone) onDone();
+      }
+    } else if (app.curl.active && app.curl.mode === "peek") {
+      const lerpSpeed = 1 - Math.exp(-15 * dt);
+      app.curl.pos.x += (app.curl.targetPos.x - app.curl.pos.x) * lerpSpeed;
+      app.curl.pos.y += (app.curl.targetPos.y - app.curl.pos.y) * lerpSpeed;
+      app.needsRender = true;
+      const rem = Math.hypot(app.curl.pos.x - app.curl.corner.x, app.curl.pos.y - app.curl.corner.y);
+      const tgtRem = Math.hypot(app.curl.targetPos.x - app.curl.corner.x, app.curl.targetPos.y - app.curl.corner.y);
+      if (tgtRem < 0.5 && rem < 0.8) {
+        app.curl.active = false;
+        app.curl.mode = "none";
+      }
+    }
+    if (app.needsRender) {
+      renderScene();
+      app.needsRender = false;
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+function cancelAnimation() { app.anim = null; }
+
+function triggerAutoFlip(side, customCornerY = null) {
+  if (app.anim && app.curl.mode === "anim") return;
+  const targetSpread = getTargetSpreadForSide(side);
+  if (targetSpread === -1) return;
+  markInteracted();
+  cancelAnimation();
+  const W = app.pageW, H = app.pageH;
+  const isTop = customCornerY !== null ? customCornerY < H * 0.5 : false;
+  const cy = isTop ? 0 : H;
+  const startCorner = { x: side === "right" ? W : -W, y: cy };
+  const endCorner = { x: side === "right" ? -W : W, y: cy };
+  const arcLift = (isTop ? 1 : -1) * H * 0.25;
+  app.curl = {
+    active: true, mode: "anim", side, targetSpread,
+    corner: { ...startCorner }, pos: { ...startCorner }, targetPos: { ...endCorner },
+    grabZone: isTop ? "top" : "bottom", grabStartBook: { ...startCorner }, liftSoundPlayed: true
+  };
+  PaperAudio.playFlip(1.0);
+  app.anim = {
+    startTime: performance.now(),
+    duration: 580,
+    easing: (t) => (t < 0.5 ? 2.4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2) * 0.4 + (1 - Math.pow(1 - t, 3)) * 0.6,
+    samplePos: (t) => ({
+      x: startCorner.x + (endCorner.x - startCorner.x) * t,
+      y: cy + Math.sin(t * Math.PI) * arcLift
+    }),
+    onComplete: () => {
+      app.spreadIndex = targetSpread;
+      app.curl.active = false;
+      app.curl.mode = "none";
+      app.needsRender = true;
+      updateUI();
+    }
+  };
+}
+
+function finishDragAnimation(complete) {
+  const W = app.pageW, H = app.pageH;
+  const side = app.curl.side;
+  const C = { ...app.curl.corner };
+  const startP = { ...app.curl.pos };
+  const targetSpread = app.curl.targetSpread;
+  const endP = complete
+    ? { x: side === "right" ? -W : W, y: C.y }
+    : { x: C.x, y: C.y };
+  const remainingDist = Math.hypot(endP.x - startP.x, endP.y - startP.y);
+  const duration = Math.max(190, Math.min(460, 150 + (remainingDist / (2 * W)) * 340));
+  const isTop = C.y < H * 0.5;
+  const midLift = complete ? (isTop ? 1 : -1) * Math.min(H * 0.14, remainingDist * 0.12) : 0;
+  app.curl.mode = "anim";
+  if (complete) PaperAudio.playFlip(Math.max(0.55, remainingDist / (2 * W)));
+  app.anim = {
+    startTime: performance.now(),
+    duration,
+    easing: (t) => 1 - Math.pow(1 - t, 3.1),
+    samplePos: (t) => ({
+      x: startP.x + (endP.x - startP.x) * t,
+      y: startP.y + (endP.y - startP.y) * t + Math.sin(t * Math.PI) * midLift
+    }),
+    onComplete: () => {
+      if (complete) app.spreadIndex = targetSpread;
+      app.curl.active = false;
+      app.curl.mode = "none";
+      app.needsRender = true;
+      updateUI();
+    }
+  };
+}
+
+function playInitialGuide() {
+  if (app.guidePlayed || app.hasInteracted) return;
+  const targetSpread = getTargetSpreadForSide("right");
+  if (targetSpread === -1) return;
+  app.guidePlayed = true;
+  const W = app.pageW, H = app.pageH;
+  const C = { x: W, y: H };
+  app.curl = {
+    active: true, mode: "guide", side: "right", targetSpread,
+    corner: { ...C }, pos: { ...C }, targetPos: { ...C },
+    grabZone: "bottom", grabStartBook: { ...C }, liftSoundPlayed: false
+  };
+  app.anim = {
+    startTime: performance.now(),
+    duration: 1250,
+    easing: (t) => t,
+    samplePos: (t) => {
+      const wave = Math.sin(t * Math.PI);
+      const smoothWave = wave * wave * (3 - 2 * wave);
+      return { x: C.x - W * 0.24 * smoothWave, y: C.y - H * 0.18 * smoothWave };
+    },
+    onComplete: () => {
+      app.curl.active = false;
+      app.curl.mode = "none";
+      app.needsRender = true;
+    }
+  };
+}
+function markInteracted() {
+  app.hasInteracted = true;
+  if (app.curl.mode === "guide") {
+    cancelAnimation();
+    app.curl.active = false;
+    app.curl.mode = "none";
+  }
+}
+
+/* ================================================================
+   ポインター操作
+   ================================================================ */
+function clientToBookCoords(clientX, clientY) {
+  const rect = els.canvas.getBoundingClientRect();
+  return {
+    x: (clientX - rect.left) / app.zoom - app.spineX,
+    y: (clientY - rect.top) / app.zoom - app.spineY
+  };
+}
+function setupCanvasInteractions() {
+  const canvas = els.canvas;
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (app.anim && app.curl.mode === "anim") return;
+    const pt = clientToBookCoords(e.clientX, e.clientY);
+    const W = app.pageW, H = app.pageH;
+    const hitPad = 26;
+    if (pt.x < -W - hitPad || pt.x > W + hitPad || pt.y < -hitPad || pt.y > H + hitPad) return;
+    const side = pt.x >= 0 ? "right" : "left";
+    const targetSpread = getTargetSpreadForSide(side);
+    if (targetSpread === -1) return;
+    markInteracted();
+    cancelAnimation();
+    let grabZone = "bottom";
+    let cornerY = H;
+    if (pt.y < H * 0.34) { grabZone = "top"; cornerY = 0; }
+    else if (pt.y > H * 0.66) { grabZone = "bottom"; cornerY = H; }
+    else { grabZone = "middle"; cornerY = pt.y < H * 0.5 ? 0 : H; }
+    const cornerX = side === "right" ? W : -W;
+    const corner = { x: cornerX, y: cornerY };
+    const initPos = (app.curl.active && app.curl.mode === "peek" && app.curl.side === side)
+      ? { ...app.curl.pos } : { ...corner };
+    app.curl = {
+      active: true, mode: "drag", side, targetSpread, corner,
+      pos: initPos, targetPos: initPos, grabZone,
+      grabStartBook: { ...pt }, liftSoundPlayed: false
+    };
+    app.pointer = {
+      down: true, id: e.pointerId,
+      startX: e.clientX, startY: e.clientY, startTime: performance.now(),
+      lastX: e.clientX, lastTime: performance.now(), vx: 0, moved: false
+    };
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    canvas.classList.remove("cursor-grab");
+    canvas.classList.add("cursor-grabbing");
+    app.needsRender = true;
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    const W = app.pageW, H = app.pageH;
+    const pt = clientToBookCoords(e.clientX, e.clientY);
+    if (app.pointer.down && e.pointerId === app.pointer.id) {
+      const now = performance.now();
+      const dt = Math.max(1, now - app.pointer.lastTime);
+      const instVx = (e.clientX - app.pointer.lastX) / dt;
+      app.pointer.vx = app.pointer.vx * 0.55 + instVx * 0.45;
+      app.pointer.lastX = e.clientX;
+      app.pointer.lastTime = now;
+      const moveDist = Math.hypot(e.clientX - app.pointer.startX, e.clientY - app.pointer.startY);
+      if (moveDist > 5) app.pointer.moved = true;
+      const side = app.curl.side;
+      const cornerX = side === "right" ? W : -W;
+      let targetCorner = app.curl.corner;
+      let rawTargetP;
+      if (app.curl.grabZone === "middle") {
+        const dy = pt.y - app.curl.grabStartBook.y;
+        if (dy <= 0) {
+          targetCorner = { x: cornerX, y: H };
+          rawTargetP = { x: pt.x, y: H + dy * 0.72 };
+        } else {
+          targetCorner = { x: cornerX, y: 0 };
+          rawTargetP = { x: pt.x, y: 0 + dy * 0.72 };
+        }
+      } else if (app.curl.grabZone === "bottom") {
+        targetCorner = { x: cornerX, y: H };
+        const offsetY = H - app.curl.grabStartBook.y;
+        const offsetX = cornerX - app.curl.grabStartBook.x;
+        const pull = Math.min(1, Math.abs(pt.x - app.curl.grabStartBook.x) / (W * 0.45));
+        rawTargetP = {
+          x: pt.x + offsetX * (1 - pull) * 0.55,
+          y: Math.min(H, pt.y + offsetY * (1 - pull * 0.6))
+        };
+      } else {
+        targetCorner = { x: cornerX, y: 0 };
+        const offsetY = 0 - app.curl.grabStartBook.y;
+        const offsetX = cornerX - app.curl.grabStartBook.x;
+        const pull = Math.min(1, Math.abs(pt.x - app.curl.grabStartBook.x) / (W * 0.45));
+        rawTargetP = {
+          x: pt.x + offsetX * (1 - pull) * 0.55,
+          y: Math.max(0, pt.y + offsetY * (1 - pull * 0.6))
+        };
+      }
+      app.curl.corner = targetCorner;
+      app.curl.pos = Geom.constrainPointerToSpine(rawTargetP, targetCorner, W, H, side);
+      if (!app.curl.liftSoundPlayed) {
+        const liftDist = Math.hypot(app.curl.corner.x - app.curl.pos.x, app.curl.corner.y - app.curl.pos.y);
+        if (liftDist > 26) {
+          app.curl.liftSoundPlayed = true;
+          PaperAudio.playLift();
+        }
+      }
+      app.needsRender = true;
+      return;
+    }
+    if (e.pointerType !== "mouse") return;
+    if (app.anim && app.curl.mode === "anim") return;
+    const cornerZoneX = W * 0.30, cornerZoneY = H * 0.30;
+    let peekSide = null, peekTop = false;
+    if (pt.x > W - cornerZoneX && pt.x <= W + 18 && pt.y >= -14 && pt.y <= H + 14) {
+      if (pt.y < cornerZoneY) { peekSide = "right"; peekTop = true; }
+      else if (pt.y > H - cornerZoneY) { peekSide = "right"; peekTop = false; }
+    } else if (pt.x < -W + cornerZoneX && pt.x >= -W - 18 && pt.y >= -14 && pt.y <= H + 14) {
+      if (pt.y < cornerZoneY) { peekSide = "left"; peekTop = true; }
+      else if (pt.y > H - cornerZoneY) { peekSide = "left"; peekTop = false; }
+    }
+    const onFlippablePage =
+      (pt.x >= 0 && pt.x <= W + 16 && pt.y >= 0 && pt.y <= H && getTargetSpreadForSide("right") !== -1) ||
+      (pt.x < 0 && pt.x >= -W - 16 && pt.y >= 0 && pt.y <= H && getTargetSpreadForSide("left") !== -1);
+    canvas.classList.toggle("cursor-grab", onFlippablePage);
+    if (peekSide) {
+      const targetSpread = getTargetSpreadForSide(peekSide);
+      if (targetSpread !== -1) {
+        if (app.curl.mode === "guide") cancelAnimation();
+        const cx = peekSide === "right" ? W : -W;
+        const cy = peekTop ? 0 : H;
+        const corner = { x: cx, y: cy };
+        const peekTarget = Geom.constrainPointerToSpine(
+          { x: cx + (peekSide === "right" ? -W * 0.145 : W * 0.145), y: cy + (peekTop ? H * 0.105 : -H * 0.105) },
+          corner, W, H, peekSide
+        );
+        if (!app.curl.active || app.curl.mode !== "peek" || app.curl.side !== peekSide || app.curl.corner.y !== cy) {
+          app.curl = {
+            active: true, mode: "peek", side: peekSide, targetSpread, corner,
+            pos: { ...corner }, targetPos: peekTarget,
+            grabZone: peekTop ? "top" : "bottom", grabStartBook: { ...corner }, liftSoundPlayed: false
+          };
+        } else {
+          app.curl.targetPos = peekTarget;
+        }
+        app.needsRender = true;
+        return;
+      }
+    }
+    if (app.curl.active && app.curl.mode === "peek") {
+      app.curl.targetPos = { ...app.curl.corner };
+      app.needsRender = true;
+    }
+  });
+
+  function endPointer(e) {
+    if (!app.pointer.down || e.pointerId !== app.pointer.id) return;
+    app.pointer.down = false;
+    canvas.classList.remove("cursor-grabbing");
+    try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+    const elapsed = performance.now() - app.pointer.startTime;
+    const side = app.curl.side;
+    if (!app.pointer.moved && elapsed < 320) {
+      triggerAutoFlip(side, app.curl.grabStartBook.y);
+      return;
+    }
+    const g = computeCurlGeometry(app.curl, app.pageW, app.pageH);
+    const progress = g.progress || 0;
+    const flickComplete = (side === "right") ? app.pointer.vx < -0.35 : app.pointer.vx > 0.35;
+    const flickCancel = (side === "right") ? app.pointer.vx > 0.42 : app.pointer.vx < -0.42;
+    const shouldComplete = !flickCancel && (progress > 0.36 || (progress > 0.08 && flickComplete));
+    finishDragAnimation(shouldComplete);
+  }
+  canvas.addEventListener("pointerup", endPointer);
+  canvas.addEventListener("pointercancel", endPointer);
+  canvas.addEventListener("pointerleave", () => {
+    if (!app.pointer.down && app.curl.active && app.curl.mode === "peek") {
+      app.curl.targetPos = { ...app.curl.corner };
+      app.needsRender = true;
+    }
+  });
+}
+
+/* ================================================================
+   サイズ計算・UI・起動
+   ================================================================ */
+function resizeCanvas() {
+  const rect = els.stage.getBoundingClientRect();
+  app.stageW = Math.max(280, Math.floor(rect.width));
+  app.stageH = Math.max(220, Math.floor(rect.height));
+  app.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  els.canvas.width = Math.round(app.stageW * app.dpr);
+  els.canvas.height = Math.round(app.stageH * app.dpr);
+  const padX = app.stageW < 640 ? 28 : 68;
+  const padY = app.stageH < 480 ? 26 : 52;
+  const availW = Math.max(220, app.stageW - padX * 2);
+  const availH = Math.max(180, app.stageH - padY * 2);
+  const pageAspect = 0.75;
+  let pageW = Math.min(availW / 2, availH * pageAspect, 520);
+  pageW = Math.max(115, Math.floor(pageW));
+  const pageH = Math.floor(pageW / pageAspect);
+  const dimsChanged = (app.pageW !== pageW || app.pageH !== pageH);
+  app.pageW = pageW;
+  app.pageH = pageH;
+  app.spineX = Math.round(app.stageW * 0.5);
+  app.spineY = Math.round((app.stageH - pageH) * 0.5);
+  if (dimsChanged) clearPageCache();
+  app.needsRender = true;
+}
+function updateUI() {
+  const n = app.pages.length;
+  els.pill.textContent = (app.spreadIndex + 1) + " / " + n;
+  els.prevBtn.disabled = app.spreadIndex <= 0;
+  els.nextBtn.disabled = app.spreadIndex >= n - 1;
+}
+function applyZoom() {
+  els.canvas.style.transform = "scale(" + app.zoom + ")";
+  els.zoomReset.textContent = Math.round(app.zoom * 100) + "%";
+}
+function initEvents() {
+  els.nextBtn.addEventListener("click", () => triggerAutoFlip("right"));
+  els.prevBtn.addEventListener("click", () => triggerAutoFlip("left"));
+  els.zoomIn.addEventListener("click", () => { app.zoom = Math.min(1.4, app.zoom + 0.1); applyZoom(); });
+  els.zoomOut.addEventListener("click", () => { app.zoom = Math.max(0.8, app.zoom - 0.1); applyZoom(); });
+  els.zoomReset.addEventListener("click", () => { app.zoom = 1; applyZoom(); });
+  els.soundBtn.addEventListener("click", () => {
+    const on = PaperAudio.toggle();
+    els.soundBtn.setAttribute("aria-pressed", String(on));
+    els.soundBtn.textContent = on ? "紙の音 ON" : "紙の音 OFF";
+    els.status.textContent = on ? "紙めくり音：オン" : "紙めくり音：オフ";
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight") { e.preventDefault(); triggerAutoFlip("right"); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); triggerAutoFlip("left"); }
+  });
+  window.addEventListener("resize", resizeCanvas);
+  if (window.ResizeObserver) new ResizeObserver(resizeCanvas).observe(els.stage);
+  setupCanvasInteractions();
+}
+window.addEventListener("DOMContentLoaded", () => {
+  app.pages = DemoPages.getPages();
+  initEvents();
+  resizeCanvas();
+  updateUI();
+  startAnimationLoop();
+  setTimeout(playInitialGuide, 550);
+});
+</script>
+</body>
+</html>
