@@ -63,6 +63,7 @@
       <button id="zoomOut" type="button">－</button>
       <button id="zoomReset" type="button">100%</button>
       <button id="zoomIn" type="button">＋</button>
+      <button id="dirToggleBtn" type="button">横書き（左開き）</button>
       <button id="soundToggleBtn" type="button" aria-pressed="true">紙の音 ON</button>
     </div>
   </footer>
@@ -341,6 +342,7 @@ const els = {
   nextBtn: document.getElementById("flipNextMarker"),
   status: document.getElementById("status"),
   soundBtn: document.getElementById("soundToggleBtn"),
+  dirBtn: document.getElementById("dirToggleBtn"),
   zoomOut: document.getElementById("zoomOut"),
   zoomReset: document.getElementById("zoomReset"),
   zoomIn: document.getElementById("zoomIn")
@@ -356,6 +358,7 @@ const app = {
   spineX: 400, spineY: 100,
   dpr: 1,
   zoom: 1,
+  direction: (function(){ try { return localStorage.getItem("ondokuProto.direction") === "rtl" ? "rtl" : "ltr"; } catch (_) { return "ltr"; } })(),
   curl: { active: false, mode: "none", side: "right", targetSpread: 0,
     corner: { x: 0, y: 0 }, pos: { x: 0, y: 0 }, targetPos: { x: 0, y: 0 },
     grabZone: "bottom", grabStartBook: { x: 0, y: 0 }, liftSoundPlayed: false },
@@ -369,15 +372,16 @@ const app = {
 };
 
 function getSpreadCount() { return app.pages.length; }
+function forwardSide() { return app.direction === "rtl" ? "left" : "right"; }
 function getSpreadVisuals(index) {
   const page = app.pages[index];
-  return {
-    left: BLANK_DEF,
-    right: page ? { type: "photo", key: "photo-" + index, photo: page } : BLANK_DEF
-  };
+  const photoDef = page ? { type: "photo", key: "photo-" + index, photo: page } : BLANK_DEF;
+  return app.direction === "rtl"
+    ? { left: photoDef, right: BLANK_DEF }
+    : { left: BLANK_DEF, right: photoDef };
 }
 function getTargetSpreadForSide(side) {
-  const next = app.spreadIndex + (side === "right" ? 1 : -1);
+  const next = app.spreadIndex + (side === forwardSide() ? 1 : -1);
   if (next < 0 || next > getSpreadCount() - 1) return -1;
   return next;
 }
@@ -468,8 +472,14 @@ function renderScene() {
     }
   }
   const maxStack = Math.min(12, Math.max(4, totalSpreads * 2.2));
-  const leftRatio = totalSpreads > 1 ? effectiveSpread / (totalSpreads - 1) : 0;
-  const rightRatio = 1 - leftRatio;
+  let leftRatio, rightRatio;
+  if (app.direction === "rtl") {
+    rightRatio = totalSpreads > 1 ? effectiveSpread / (totalSpreads - 1) : 0;
+    leftRatio = 1 - rightRatio;
+  } else {
+    leftRatio = totalSpreads > 1 ? effectiveSpread / (totalSpreads - 1) : 0;
+    rightRatio = 1 - leftRatio;
+  }
   const leftStackPx = 2.5 + leftRatio * maxStack;
   const rightStackPx = 2.5 + rightRatio * maxStack;
   drawDeskShadow(ctx, W, H, leftStackPx, rightStackPx);
@@ -824,13 +834,14 @@ function finishDragAnimation(complete) {
 
 function playInitialGuide() {
   if (app.guidePlayed || app.hasInteracted) return;
-  const targetSpread = getTargetSpreadForSide("right");
+  const side = forwardSide();
+  const targetSpread = getTargetSpreadForSide(side);
   if (targetSpread === -1) return;
   app.guidePlayed = true;
   const W = app.pageW, H = app.pageH;
-  const C = { x: W, y: H };
+  const C = { x: side === "right" ? W : -W, y: H };
   app.curl = {
-    active: true, mode: "guide", side: "right", targetSpread,
+    active: true, mode: "guide", side, targetSpread,
     corner: { ...C }, pos: { ...C }, targetPos: { ...C },
     grabZone: "bottom", grabStartBook: { ...C }, liftSoundPlayed: false
   };
@@ -841,7 +852,7 @@ function playInitialGuide() {
     samplePos: (t) => {
       const wave = Math.sin(t * Math.PI);
       const smoothWave = wave * wave * (3 - 2 * wave);
-      return { x: C.x - W * 0.24 * smoothWave, y: C.y - H * 0.18 * smoothWave };
+      return { x: C.x + (side === "right" ? -1 : 1) * W * 0.24 * smoothWave, y: C.y - H * 0.18 * smoothWave };
     },
     onComplete: () => {
       app.curl.active = false;
@@ -1068,14 +1079,32 @@ function updateUI() {
   els.pill.textContent = (app.spreadIndex + 1) + " / " + n;
   els.prevBtn.disabled = app.spreadIndex <= 0;
   els.nextBtn.disabled = app.spreadIndex >= n - 1;
+  const rtl = app.direction === "rtl";
+  els.nextBtn.classList.toggle("left", rtl);
+  els.nextBtn.classList.toggle("right", !rtl);
+  els.prevBtn.classList.toggle("left", !rtl);
+  els.prevBtn.classList.toggle("right", rtl);
+  els.dirBtn.textContent = rtl ? "縦書き（右開き）" : "横書き（左開き）";
 }
 function applyZoom() {
   els.canvas.style.transform = "scale(" + app.zoom + ")";
   els.zoomReset.textContent = Math.round(app.zoom * 100) + "%";
 }
 function initEvents() {
-  els.nextBtn.addEventListener("click", () => triggerAutoFlip("right"));
-  els.prevBtn.addEventListener("click", () => triggerAutoFlip("left"));
+  els.nextBtn.addEventListener("click", () => triggerAutoFlip(forwardSide()));
+  els.prevBtn.addEventListener("click", () => triggerAutoFlip(forwardSide() === "right" ? "left" : "right"));
+  els.dirBtn.addEventListener("click", () => {
+    cancelAnimation();
+    app.curl.active = false;
+    app.curl.mode = "none";
+    app.direction = app.direction === "rtl" ? "ltr" : "rtl";
+    try { localStorage.setItem("ondokuProto.direction", app.direction); } catch (_) {}
+    app.needsRender = true;
+    updateUI();
+    els.status.textContent = app.direction === "rtl"
+      ? "縦書き（右開き）：左のページを右へめくります。"
+      : "横書き（左開き）：右のページを左へめくります。";
+  });
   els.zoomIn.addEventListener("click", () => { app.zoom = Math.min(1.4, app.zoom + 0.1); applyZoom(); });
   els.zoomOut.addEventListener("click", () => { app.zoom = Math.max(0.8, app.zoom - 0.1); applyZoom(); });
   els.zoomReset.addEventListener("click", () => { app.zoom = 1; applyZoom(); });
@@ -1086,8 +1115,12 @@ function initEvents() {
     els.status.textContent = on ? "紙めくり音：オン" : "紙めくり音：オフ";
   });
   window.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowRight") { e.preventDefault(); triggerAutoFlip("right"); }
-    else if (e.key === "ArrowLeft") { e.preventDefault(); triggerAutoFlip("left"); }
+    const nextKey = app.direction === "rtl" ? "ArrowLeft" : "ArrowRight";
+    if (e.key === nextKey) { e.preventDefault(); triggerAutoFlip(forwardSide()); }
+    else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      triggerAutoFlip(forwardSide() === "right" ? "left" : "right");
+    }
   });
   window.addEventListener("resize", resizeCanvas);
   if (window.ResizeObserver) new ResizeObserver(resizeCanvas).observe(els.stage);
