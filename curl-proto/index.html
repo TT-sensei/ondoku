@@ -63,6 +63,8 @@
       <button id="zoomOut" type="button">－</button>
       <button id="zoomReset" type="button">100%</button>
       <button id="zoomIn" type="button">＋</button>
+      <button id="photoBtn" type="button">写真で試す</button>
+      <input id="photoInput" type="file" accept="image/*" multiple hidden>
       <button id="dirToggleBtn" type="button">横書き（左開き）</button>
       <button id="soundToggleBtn" type="button" aria-pressed="true">紙の音 ON</button>
     </div>
@@ -343,6 +345,8 @@ const els = {
   status: document.getElementById("status"),
   soundBtn: document.getElementById("soundToggleBtn"),
   dirBtn: document.getElementById("dirToggleBtn"),
+  photoBtn: document.getElementById("photoBtn"),
+  photoInput: document.getElementById("photoInput"),
   zoomOut: document.getElementById("zoomOut"),
   zoomReset: document.getElementById("zoomReset"),
   zoomIn: document.getElementById("zoomIn")
@@ -367,6 +371,9 @@ const app = {
   pageCache: new Map(),
   paperGrainCanvas: null,
   needsRender: true,
+  usingPhotos: false,
+  demoPages: null,
+  photoUrls: [],
   guidePlayed: false,
   hasInteracted: false
 };
@@ -439,7 +446,7 @@ function drawPhotoPage(ctx, W, H, pageDef) {
   const src = pageDef.photo.source;
   const srcW = src.width || src.naturalWidth || 1;
   const srcH = src.height || src.naturalHeight || 1;
-  const scale = Math.max(W / srcW, H / srcH);
+  const scale = Math.min(W / srcW, H / srcH);
   const dw = srcW * scale, dh = srcH * scale;
   ctx.drawImage(src, (W - dw) * 0.5, (H - dh) * 0.5, dw, dh);
 }
@@ -1114,6 +1121,54 @@ function initEvents() {
     els.soundBtn.textContent = on ? "紙の音 ON" : "紙の音 OFF";
     els.status.textContent = on ? "紙めくり音：オン" : "紙めくり音：オフ";
   });
+  els.photoBtn.addEventListener("click", () => {
+    if (app.usingPhotos) {
+      app.photoUrls.forEach((u) => URL.revokeObjectURL(u));
+      app.photoUrls = [];
+      app.pages = app.demoPages;
+      app.usingPhotos = false;
+      app.spreadIndex = 0;
+      cancelAnimation();
+      app.curl.active = false; app.curl.mode = "none";
+      clearPageCache();
+      updateUI();
+      els.photoBtn.textContent = "写真で試す";
+      els.status.textContent = "デモページに戻しました。";
+    } else {
+      els.photoInput.click();
+    }
+  });
+  els.photoInput.addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []).filter((f) => f.type.startsWith("image/"));
+    e.target.value = "";
+    if (!files.length) return;
+    const loaded = [];
+    for (const f of files) {
+      const url = URL.createObjectURL(f);
+      const img = new Image();
+      const ok = await new Promise((res) => {
+        img.onload = () => res(true);
+        img.onerror = () => res(false);
+        img.src = url;
+      });
+      if (ok) { loaded.push({ url, img }); } else { URL.revokeObjectURL(url); }
+    }
+    if (!loaded.length) {
+      els.status.textContent = "写真を読み込めませんでした。";
+      return;
+    }
+    app.photoUrls.forEach((u) => URL.revokeObjectURL(u));
+    app.photoUrls = loaded.map((l) => l.url);
+    app.pages = loaded.map((l, i) => ({ id: "user-" + i, title: "写真 " + (i + 1), source: l.img }));
+    app.usingPhotos = true;
+    app.spreadIndex = 0;
+    cancelAnimation();
+    app.curl.active = false; app.curl.mode = "none";
+    clearPageCache();
+    updateUI();
+    els.photoBtn.textContent = "デモに戻す";
+    els.status.textContent = "写真 " + loaded.length + " 枚を読み込みました。角をつまんでめくってみてください。";
+  });
   window.addEventListener("keydown", (e) => {
     const nextKey = app.direction === "rtl" ? "ArrowLeft" : "ArrowRight";
     if (e.key === nextKey) { e.preventDefault(); triggerAutoFlip(forwardSide()); }
@@ -1127,7 +1182,8 @@ function initEvents() {
   setupCanvasInteractions();
 }
 window.addEventListener("DOMContentLoaded", () => {
-  app.pages = DemoPages.getPages();
+  app.demoPages = DemoPages.getPages();
+  app.pages = app.demoPages;
   initEvents();
   resizeCanvas();
   updateUI();
